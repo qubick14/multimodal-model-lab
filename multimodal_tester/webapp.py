@@ -197,10 +197,38 @@ def _coerce_param(value: Any, param_type: str) -> Any:
     return value
 
 
-class JobStore:
-    def __init__(self) -> None:
-        self._jobs: Dict[str, JsonObject] = {}
+class JsonListStore:
+    def __init__(self, path: Path, key: str):
+        self.path = path
+        self.key = key
         self._lock = threading.Lock()
+
+    def _read(self) -> list[JsonObject]:
+        if not self.path.exists():
+            return []
+        return json.loads(self.path.read_text(encoding="utf-8")).get(self.key, [])
+
+    def _write(self, items: list[JsonObject]) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text(json.dumps({self.key: items}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+class JobStore:
+    def __init__(self, path: Optional[Path] = None) -> None:
+        self.path = path
+        self._jobs: Dict[str, JsonObject] = self._load()
+        self._lock = threading.Lock()
+
+    def _load(self) -> Dict[str, JsonObject]:
+        if not self.path or not self.path.exists():
+            return {}
+        return json.loads(self.path.read_text(encoding="utf-8")).get("jobs", {})
+
+    def _save(self) -> None:
+        if not self.path:
+            return
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text(json.dumps({"jobs": self._jobs}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     def create(self, model_id: str, capability: str) -> str:
         job_id = uuid.uuid4().hex
@@ -216,6 +244,7 @@ class JobStore:
                 "created_at": time.time(),
                 "updated_at": time.time(),
             }
+            self._save()
         return job_id
 
     def update(self, job_id: str, **changes: Any) -> None:
@@ -223,10 +252,100 @@ class JobStore:
             job = self._jobs[job_id]
             job.update(changes)
             job["updated_at"] = time.time()
+            self._save()
 
     def get(self, job_id: str) -> JsonObject:
         with self._lock:
             return json.loads(json.dumps(self._jobs[job_id]))
+
+    def list(self) -> list[JsonObject]:
+        with self._lock:
+            return sorted(
+                [json.loads(json.dumps(job)) for job in self._jobs.values()],
+                key=lambda item: item.get("updated_at", 0),
+                reverse=True,
+            )
+
+
+class GenerationRecordStore(JsonListStore):
+    def __init__(self, path: Path):
+        super().__init__(path, "records")
+
+    def add(self, record: JsonObject) -> JsonObject:
+        with self._lock:
+            records = self._read()
+            item = dict(record)
+            item.setdefault("id", uuid.uuid4().hex)
+            item.setdefault("created_at", time.time())
+            records.insert(0, item)
+            self._write(records)
+            return item
+
+    def list(self) -> list[JsonObject]:
+        with self._lock:
+            return self._read()
+
+    def get(self, record_id: str) -> JsonObject:
+        for record in self.list():
+            if record["id"] == record_id:
+                return record
+        raise KeyError(record_id)
+
+
+class PresetStore(JsonListStore):
+    def __init__(self, path: Path):
+        super().__init__(path, "presets")
+
+    def save(self, preset: JsonObject) -> JsonObject:
+        with self._lock:
+            presets = self._read()
+            item = dict(preset)
+            item.setdefault("id", uuid.uuid4().hex)
+            item["updated_at"] = time.time()
+            presets = [existing for existing in presets if existing.get("id") != item["id"]]
+            presets.insert(0, item)
+            self._write(presets)
+            return item
+
+    def list(self) -> list[JsonObject]:
+        with self._lock:
+            return self._read()
+
+    def delete(self, preset_id: str) -> None:
+        with self._lock:
+            self._write([preset for preset in self._read() if preset.get("id") != preset_id])
+
+
+class WorkflowStore(JsonListStore):
+    def __init__(self, path: Path):
+        super().__init__(path, "workflows")
+
+    def save(self, workflow: JsonObject) -> JsonObject:
+        with self._lock:
+            workflows = self._read()
+            item = dict(workflow)
+            item.setdefault("id", uuid.uuid4().hex)
+            item.setdefault("adapter", "openai-compatible")
+            item.setdefault("steps", [])
+            item["updated_at"] = time.time()
+            workflows = [existing for existing in workflows if existing.get("id") != item["id"]]
+            workflows.insert(0, item)
+            self._write(workflows)
+            return item
+
+    def list(self) -> list[JsonObject]:
+        with self._lock:
+            return self._read()
+
+    def get(self, workflow_id: str) -> JsonObject:
+        for workflow in self.list():
+            if workflow.get("id") == workflow_id:
+                return workflow
+        raise KeyError(workflow_id)
+
+    def delete(self, workflow_id: str) -> None:
+        with self._lock:
+            self._write([workflow for workflow in self._read() if workflow.get("id") != workflow_id])
 
 
 class WebApp:
@@ -237,7 +356,10 @@ class WebApp:
         self.input_dir = root / "input"
         self.output_dir = root / "outputs"
         self.static_dir = root / "web"
-        self.jobs = JobStore()
+        self.jobs = JobStore(root / "jobs.json")
+        self.records = GenerationRecordStore(root / "generation_records.json")
+        self.presets = PresetStore(root / "presets.json")
+        self.workflows = WorkflowStore(root / "workflows.json")
 
     def config(self) -> JsonObject:
         return load_config(self.config_path)
@@ -290,6 +412,13 @@ class WebApp:
         thread.start()
         return job_id
 
+    def create_workflow_job(self, workflow_id: str, request_data: JsonObject) -> str:
+        workflow = self.workflows.get(workflow_id)
+        job_id = self.jobs.create(workflow.get("id", workflow_id), "workflow")
+        thread = threading.Thread(target=self._run_workflow_job, args=(job_id, workflow, request_data), daemon=True)
+        thread.start()
+        return job_id
+
     def _run_job(self, job_id: str, model: JsonObject, request_data: JsonObject) -> None:
         stamp = time.strftime("%Y%m%d-%H%M%S")
         client = self.client()
@@ -304,15 +433,19 @@ class WebApp:
                 response_path = save_json(response, self.output_dir, f"{stamp}-{job_id}-text-response")
                 text = client.extract_text(response)
                 text_path = save_text(text, self.output_dir, f"{stamp}-{job_id}-text")
-                self.jobs.update(job_id, status="completed", result={"text": text, "files": [_rel(text_path), _rel(response_path)]})
+                result = {"text": text, "files": [_rel(text_path), _rel(response_path)]}
+                self.jobs.update(job_id, status="completed", result=result)
+                self._record_generation(job_id, model, request_data, result)
             elif capability == "image":
                 response = client.run_text_to_image(task, prompt)
                 result = self._save_media_result(response, stamp, job_id, "image", ".png")
                 self.jobs.update(job_id, status="completed", result=result)
+                self._record_generation(job_id, model, request_data, result)
             elif capability == "image_edit":
                 response = client.run_image_to_image(task, prompt, image_urls=refs)
                 result = self._save_media_result(response, stamp, job_id, "image-edit", ".png")
                 self.jobs.update(job_id, status="completed", result=result)
+                self._record_generation(job_id, model, request_data, result)
             elif capability == "video":
                 start = time.time()
 
@@ -326,6 +459,7 @@ class WebApp:
                 response = client.run_text_to_video(task, prompt, image_urls=refs, progress_callback=on_progress)
                 result = self._save_media_result(response, stamp, job_id, "video", ".mp4")
                 self.jobs.update(job_id, status="completed", result=result)
+                self._record_generation(job_id, model, request_data, result)
             else:
                 raise ValueError(f"Unsupported capability: {capability}")
         except VideoTimeoutError as exc:
@@ -339,6 +473,98 @@ class WebApp:
         except Exception as exc:
             self.jobs.update(job_id, status="failed", error=str(exc))
 
+    def _run_workflow_job(self, job_id: str, workflow: JsonObject, request_data: JsonObject) -> None:
+        steps = workflow.get("steps", [])
+        if not steps:
+            self.jobs.update(job_id, status="failed", error="Workflow has no steps.")
+            return
+
+        results = []
+        refs = self._image_refs(request_data)
+        try:
+            self.jobs.update(job_id, status="running")
+            for index, step in enumerate(steps, start=1):
+                model = self.find_model(step["model_id"])
+                step_request = {
+                    "prompt": step.get("prompt") or request_data.get("prompt", ""),
+                    "params": step.get("params", {}),
+                    "inputs": [],
+                    "image_urls": refs,
+                }
+                self.jobs.update(
+                    job_id,
+                    progress={
+                        "status": "running",
+                        "progress": int(((index - 1) / len(steps)) * 100),
+                        "message": f"Step {index}/{len(steps)} · {model.get('name', model.get('id'))}",
+                        "waited": 0,
+                    },
+                )
+                result = self._execute_model(model, step_request, f"{job_id}-step{index}")
+                results.append({"step": index, "model_id": model.get("id"), "result": result})
+                if step.get("use_previous_media", True):
+                    media_refs = self._result_media_data_urls(result)
+                    if media_refs:
+                        refs = media_refs
+
+            workflow_result = {
+                "workflow": workflow,
+                "steps": results,
+                "files": _flatten_step_files(results),
+                "media": _flatten_step_media(results),
+            }
+            self.jobs.update(
+                job_id,
+                status="completed",
+                progress={"status": "completed", "progress": 100, "message": "Workflow completed", "waited": 0},
+                result=workflow_result,
+            )
+            self.records.add(
+                {
+                    "job_id": job_id,
+                    "model_id": workflow.get("id"),
+                    "model_name": workflow.get("name"),
+                    "capability": "workflow",
+                    "prompt": request_data.get("prompt", ""),
+                    "params": {"adapter": workflow.get("adapter"), "steps": steps},
+                    "inputs": request_data.get("inputs", []),
+                    "image_urls": request_data.get("image_urls", []),
+                    "result": workflow_result,
+                }
+            )
+        except Exception as exc:
+            self.jobs.update(job_id, status="failed", error=str(exc))
+
+    def _execute_model(self, model: JsonObject, request_data: JsonObject, job_suffix: str) -> JsonObject:
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        client = self.client()
+        prompt = request_data.get("prompt", "")
+        task = apply_model_params(model, request_data.get("params", {}))
+        refs = self._image_refs(request_data)
+        capability = model["capability"]
+        if capability == "text":
+            response = client.run_text_to_text(task, prompt)
+            response_path = save_json(response, self.output_dir, f"{stamp}-{job_suffix}-text-response")
+            text = client.extract_text(response)
+            text_path = save_text(text, self.output_dir, f"{stamp}-{job_suffix}-text")
+            return {"text": text, "files": [_rel(text_path), _rel(response_path)]}
+        if capability == "image":
+            response = client.run_text_to_image(task, prompt)
+            return self._save_media_result(response, stamp, job_suffix, "image", ".png")
+        if capability == "image_edit":
+            response = client.run_image_to_image(task, prompt, image_urls=refs)
+            return self._save_media_result(response, stamp, job_suffix, "image-edit", ".png")
+        if capability == "video":
+            response = client.run_text_to_video(task, prompt, image_urls=refs)
+            return self._save_media_result(response, stamp, job_suffix, "video", ".mp4")
+        raise ValueError(f"Unsupported workflow capability: {capability}")
+
+    def _result_media_data_urls(self, result: JsonObject) -> list[str]:
+        refs = []
+        for file in result.get("media", []):
+            refs.append(file_to_data_url(Path(file)))
+        return refs
+
     def _save_media_result(self, response: JsonObject, stamp: str, job_id: str, kind: str, extension: str) -> JsonObject:
         response_path = save_json(response, self.output_dir, f"{stamp}-{job_id}-{kind}-response")
         media_paths = save_media_from_response(response, self.output_dir, f"{stamp}-{job_id}-{kind}", extension)
@@ -347,6 +573,21 @@ class WebApp:
             "files": [_rel(path) for path in [response_path, *media_paths]],
             "media": [_rel(path) for path in media_paths],
         }
+
+    def _record_generation(self, job_id: str, model: JsonObject, request_data: JsonObject, result: JsonObject) -> None:
+        self.records.add(
+            {
+                "job_id": job_id,
+                "model_id": model.get("id"),
+                "model_name": model.get("name"),
+                "capability": model.get("capability"),
+                "prompt": request_data.get("prompt", ""),
+                "params": request_data.get("params", {}),
+                "inputs": request_data.get("inputs", []),
+                "image_urls": request_data.get("image_urls", []),
+                "result": result,
+            }
+        )
 
     def _image_refs(self, request_data: JsonObject) -> list[str]:
         refs = list(request_data.get("image_urls", []))
@@ -363,11 +604,34 @@ def _rel(path: Path) -> str:
 def safe_child(directory: Path, name: str) -> Path:
     path = (directory / name).resolve()
     root = directory.resolve()
-    if not str(path).startswith(str(root)):
+    try:
+        path.relative_to(root)
+    except ValueError as exc:
         raise ValueError("Path escapes allowed directory.")
     if not path.exists():
         raise FileNotFoundError(path)
     return path
+
+
+def _flatten_step_files(results: list[JsonObject]) -> list[str]:
+    files = []
+    for item in results:
+        files.extend(item.get("result", {}).get("files", []))
+    return files
+
+
+def _flatten_step_media(results: list[JsonObject]) -> list[str]:
+    media = []
+    for item in results:
+        media.extend(item.get("result", {}).get("media", []))
+    return media
+
+
+def delete_named_file(directory: Path, name: str) -> None:
+    path = safe_child(directory, name)
+    if not path.is_file():
+        raise ValueError("Only files can be deleted.")
+    path.unlink()
 
 
 def make_handler(app: WebApp):
@@ -386,8 +650,20 @@ def make_handler(app: WebApp):
                 self._json(masked_settings(app.config()))
             elif parsed.path == "/api/files":
                 self._json({"input": list_files(app.input_dir), "outputs": list_files(app.output_dir)})
+            elif parsed.path == "/api/jobs":
+                self._json({"jobs": app.jobs.list()})
             elif parsed.path.startswith("/api/jobs/"):
                 self._json(app.jobs.get(parsed.path.rsplit("/", 1)[-1]))
+            elif parsed.path == "/api/records":
+                self._json({"records": app.records.list()})
+            elif parsed.path.startswith("/api/records/"):
+                self._json(app.records.get(parsed.path.rsplit("/", 1)[-1]))
+            elif parsed.path == "/api/presets":
+                self._json({"presets": app.presets.list()})
+            elif parsed.path == "/api/workflows":
+                self._json({"workflows": app.workflows.list()})
+            elif parsed.path.startswith("/api/workflows/"):
+                self._json(app.workflows.get(parsed.path.rsplit("/", 1)[-1]))
             elif parsed.path.startswith("/media/input/"):
                 self._send_file(safe_child(app.input_dir, unquote(parsed.path.split("/media/input/", 1)[1])), None)
             elif parsed.path.startswith("/media/outputs/"):
@@ -408,8 +684,33 @@ def make_handler(app: WebApp):
             elif parsed.path == "/api/jobs":
                 job_id = app.create_job(self._read_json())
                 self._json({"job_id": job_id}, HTTPStatus.ACCEPTED)
+            elif parsed.path == "/api/presets":
+                self._json(app.presets.save(self._read_json()))
+            elif parsed.path == "/api/workflows":
+                self._json(app.workflows.save(self._read_json()))
+            elif parsed.path.startswith("/api/workflows/") and parsed.path.endswith("/run"):
+                workflow_id = parsed.path.split("/api/workflows/", 1)[1].rsplit("/run", 1)[0]
+                job_id = app.create_workflow_job(workflow_id, self._read_json())
+                self._json({"job_id": job_id}, HTTPStatus.ACCEPTED)
             elif parsed.path == "/api/upload":
                 self._handle_upload()
+            else:
+                self.send_error(HTTPStatus.NOT_FOUND)
+
+        def do_DELETE(self) -> None:
+            parsed = urlparse(self.path)
+            if parsed.path.startswith("/api/presets/"):
+                app.presets.delete(parsed.path.rsplit("/", 1)[-1])
+                self._json({"ok": True})
+            elif parsed.path.startswith("/api/workflows/"):
+                app.workflows.delete(parsed.path.rsplit("/", 1)[-1])
+                self._json({"ok": True})
+            elif parsed.path.startswith("/api/files/input/"):
+                delete_named_file(app.input_dir, unquote(parsed.path.split("/api/files/input/", 1)[1]))
+                self._json({"ok": True})
+            elif parsed.path.startswith("/api/files/output/"):
+                delete_named_file(app.output_dir, unquote(parsed.path.split("/api/files/output/", 1)[1]))
+                self._json({"ok": True})
             else:
                 self.send_error(HTTPStatus.NOT_FOUND)
 

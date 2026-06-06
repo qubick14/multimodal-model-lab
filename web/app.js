@@ -2,10 +2,14 @@ const state = {
   registry: { models: [] },
   settings: {},
   files: { input: [], outputs: [] },
+  presets: [],
+  workflows: [],
+  records: [],
   selectedJob: null,
   pollTimer: null,
   selectedManagedModelId: null,
   selectedCategory: "All",
+  compareRecords: [],
 };
 
 const $ = (id) => document.getElementById(id);
@@ -23,7 +27,10 @@ async function boot() {
   bindActions();
   await loadSettings();
   await loadModels();
+  await loadPresets();
+  await loadWorkflows();
   await loadFiles();
+  await loadRecords();
   $("apiDot").classList.add("ready");
   $("apiStatus").textContent = "Local UI ready";
 }
@@ -53,6 +60,18 @@ function bindActions() {
   $("deleteModel").addEventListener("click", deleteModel);
   $("addParameter").addEventListener("click", addParameter);
   $("verifyModel").addEventListener("click", verifyCurrentModel);
+  $("savePreset").addEventListener("click", savePreset);
+  $("applyPreset").addEventListener("click", applyPreset);
+  $("deletePreset").addEventListener("click", deletePreset);
+  $("saveWorkflow").addEventListener("click", saveWorkflow);
+  $("applyWorkflow").addEventListener("click", applyWorkflow);
+  $("runWorkflow").addEventListener("click", runWorkflow);
+  $("deleteWorkflow").addEventListener("click", deleteWorkflow);
+  $("workflowSelect").addEventListener("change", renderWorkflowEditor);
+  $("clearCompare").addEventListener("click", () => {
+    state.compareRecords = [];
+    renderCompare();
+  });
 }
 
 async function loadSettings() {
@@ -120,6 +139,24 @@ async function loadFiles() {
   renderHistory();
 }
 
+async function loadPresets() {
+  const payload = await api("/api/presets");
+  state.presets = payload.presets || [];
+  renderPresets();
+}
+
+async function loadWorkflows() {
+  const payload = await api("/api/workflows");
+  state.workflows = payload.workflows || [];
+  renderWorkflows();
+}
+
+async function loadRecords() {
+  const payload = await api("/api/records");
+  state.records = payload.records || [];
+  renderRecords();
+}
+
 async function uploadFiles(event) {
   const form = new FormData();
   for (const file of event.target.files) {
@@ -171,6 +208,178 @@ function renderParameters() {
     label.appendChild(input);
     container.appendChild(label);
   }
+}
+
+function renderPresets() {
+  const select = $("presetSelect");
+  select.innerHTML = "";
+  const empty = document.createElement("option");
+  empty.value = "";
+  empty.textContent = "选择预设";
+  select.appendChild(empty);
+  for (const preset of state.presets) {
+    const option = document.createElement("option");
+    option.value = preset.id;
+    option.textContent = `${preset.name} · ${preset.model_id}`;
+    select.appendChild(option);
+  }
+}
+
+async function savePreset() {
+  const model = selectedModel();
+  const name = $("presetNameInput").value.trim() || `${model.name} preset`;
+  const saved = await api("/api/presets", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name,
+      model_id: model.id,
+      prompt: $("promptInput").value,
+      params: collectParams(),
+      inputs: collectInputs(),
+      image_urls: collectImageUrls(),
+    }),
+  });
+  $("presetNameInput").value = saved.name;
+  await loadPresets();
+  $("presetSelect").value = saved.id;
+}
+
+function currentPreset() {
+  return state.presets.find((preset) => preset.id === $("presetSelect").value);
+}
+
+function applyPreset() {
+  const preset = currentPreset();
+  if (!preset) return;
+  $("modelSelect").value = preset.model_id;
+  renderParameters();
+  $("promptInput").value = preset.prompt || "";
+  for (const [name, value] of Object.entries(preset.params || {})) {
+    const input = [...document.querySelectorAll("[data-param]")].find((item) => item.dataset.param === name);
+    if (input) input.value = value;
+  }
+  $("imageUrlInput").value = (preset.image_urls || []).join(", ");
+  document.querySelectorAll("#inputImages input").forEach((input) => {
+    input.checked = (preset.inputs || []).includes(input.value);
+  });
+}
+
+async function deletePreset() {
+  const preset = currentPreset();
+  if (!preset) return;
+  await fetch(`/api/presets/${encodeURIComponent(preset.id)}`, { method: "DELETE" });
+  await loadPresets();
+}
+
+function renderWorkflows() {
+  const select = $("workflowSelect");
+  select.innerHTML = "";
+  const empty = document.createElement("option");
+  empty.value = "";
+  empty.textContent = "选择工作流";
+  select.appendChild(empty);
+  for (const workflow of state.workflows) {
+    const option = document.createElement("option");
+    option.value = workflow.id;
+    option.textContent = `${workflow.name || workflow.id} · ${workflow.adapter || "openai-compatible"}`;
+    select.appendChild(option);
+  }
+  renderWorkflowEditor();
+}
+
+function currentWorkflow() {
+  return state.workflows.find((workflow) => workflow.id === $("workflowSelect").value);
+}
+
+function workflowFromCurrentForm() {
+  const model = selectedModel();
+  const name = $("workflowNameInput").value.trim() || `${model.name} workflow`;
+  return {
+    name,
+    adapter: "openai-compatible",
+    description: "Created from the current workbench settings.",
+    steps: [
+      {
+        model_id: model.id,
+        prompt: $("promptInput").value,
+        params: collectParams(),
+        use_previous_media: true,
+      },
+    ],
+  };
+}
+
+function renderWorkflowEditor() {
+  const workflow = currentWorkflow();
+  if (workflow) {
+    $("workflowNameInput").value = workflow.name || "";
+    $("workflowEditor").value = JSON.stringify(workflow, null, 2);
+  } else {
+    $("workflowEditor").value = JSON.stringify(workflowFromCurrentForm(), null, 2);
+  }
+}
+
+async function saveWorkflow() {
+  const workflow = JSON.parse($("workflowEditor").value || "{}");
+  workflow.name = $("workflowNameInput").value.trim() || workflow.name || "Untitled workflow";
+  const saved = await api("/api/workflows", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(workflow),
+  });
+  await loadWorkflows();
+  $("workflowSelect").value = saved.id;
+  renderWorkflowEditor();
+}
+
+function applyWorkflow() {
+  const workflow = currentWorkflow();
+  const step = workflow?.steps?.[0];
+  if (!step) return;
+  $("modelSelect").value = step.model_id;
+  renderParameters();
+  $("promptInput").value = step.prompt || "";
+  for (const [name, value] of Object.entries(step.params || {})) {
+    const input = [...document.querySelectorAll("[data-param]")].find((item) => item.dataset.param === name);
+    if (input) input.value = value;
+  }
+}
+
+async function runWorkflow() {
+  const workflow = currentWorkflow();
+  if (!workflow) return;
+  $("runButton").disabled = true;
+  $("runWorkflow").disabled = true;
+  $("jobSummary").textContent = "工作流已提交";
+  $("resultArea").className = "result-area empty";
+  $("resultArea").textContent = "等待工作流结果...";
+  $("progressWrap").classList.remove("hidden");
+  setProgress(0, "queued", "0s");
+  try {
+    const created = await api(`/api/workflows/${encodeURIComponent(workflow.id)}/run`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        prompt: $("promptInput").value,
+        inputs: collectInputs(),
+        image_urls: collectImageUrls(),
+      }),
+    });
+    state.selectedJob = created.job_id;
+    pollJob(created.job_id);
+  } catch (error) {
+    showError(error);
+    $("runButton").disabled = false;
+    $("runWorkflow").disabled = false;
+  }
+}
+
+async function deleteWorkflow() {
+  const workflow = currentWorkflow();
+  if (!workflow) return;
+  await fetch(`/api/workflows/${encodeURIComponent(workflow.id)}`, { method: "DELETE" });
+  await loadWorkflows();
 }
 
 function categories() {
@@ -361,9 +570,16 @@ function renderInputImages() {
     card.innerHTML = `
       <img src="/media/input/${encodeURIComponent(file.name)}" alt="${escapeHtml(file.name)}" />
       <label><input type="checkbox" value="${escapeHtml(file.name)}" /> ${escapeHtml(file.name)}</label>
+      <button class="asset-delete" data-delete-input="${escapeAttr(file.name)}">删除</button>
     `;
     grid.appendChild(card);
   }
+  grid.querySelectorAll("[data-delete-input]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      await fetch(`/api/files/input/${encodeURIComponent(button.dataset.deleteInput)}`, { method: "DELETE" });
+      await loadFiles();
+    });
+  });
 }
 
 function collectParams() {
@@ -395,19 +611,26 @@ async function createJob() {
   $("progressWrap").classList.remove("hidden");
   setProgress(0, "queued", "0s");
   try {
-    const created = await api("/api/jobs", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model_id: model.id,
-        prompt: $("promptInput").value,
-        params: collectParams(),
-        inputs: collectInputs(),
-        image_urls: collectImageUrls(),
-      }),
-    });
-    state.selectedJob = created.job_id;
-    pollJob(created.job_id);
+    const batchCount = Math.max(1, Math.min(20, Number($("batchCountInput").value || 1)));
+    const request = {
+      model_id: model.id,
+      prompt: $("promptInput").value,
+      params: collectParams(),
+      inputs: collectInputs(),
+      image_urls: collectImageUrls(),
+    };
+    const createdJobs = [];
+    for (let index = 0; index < batchCount; index += 1) {
+      const created = await api("/api/jobs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(request),
+      });
+      createdJobs.push(created.job_id);
+    }
+    state.selectedJob = createdJobs[createdJobs.length - 1];
+    $("jobSummary").textContent = batchCount === 1 ? `任务已提交 ${state.selectedJob}` : `已提交 ${batchCount} 个批量任务`;
+    for (const jobId of createdJobs) pollJob(jobId);
   } catch (error) {
     showError(error);
     $("runButton").disabled = false;
@@ -415,16 +638,18 @@ async function createJob() {
 }
 
 function pollJob(jobId) {
-  clearInterval(state.pollTimer);
-  state.pollTimer = setInterval(async () => {
+  const timer = setInterval(async () => {
     const job = await api(`/api/jobs/${jobId}`);
     renderJob(job);
     if (["completed", "failed", "timeout"].includes(job.status)) {
-      clearInterval(state.pollTimer);
+      clearInterval(timer);
       $("runButton").disabled = false;
+      $("runWorkflow").disabled = false;
       await loadFiles();
+      await loadRecords();
     }
   }, 1000);
+  state.pollTimer = timer;
 }
 
 function renderJob(job) {
@@ -493,6 +718,96 @@ function renderHistory() {
       card.innerHTML = `<video src="${url}" controls></video>`;
     }
     card.innerHTML += `<a href="${url}" target="_blank">${escapeHtml(file.name)}</a><small>${Math.round(file.size / 1024)} KB</small>`;
+    card.innerHTML += `<button class="ghost small danger-text file-delete" data-delete-output="${escapeAttr(file.name)}">删除文件</button>`;
+    grid.appendChild(card);
+  }
+  grid.querySelectorAll("[data-delete-output]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      await fetch(`/api/files/output/${encodeURIComponent(button.dataset.deleteOutput)}`, { method: "DELETE" });
+      await loadFiles();
+    });
+  });
+}
+
+function renderRecords() {
+  const list = $("recordList");
+  list.innerHTML = "";
+  for (const record of state.records) {
+    const button = document.createElement("button");
+    button.className = "record-card";
+    button.innerHTML = `
+      <strong>${escapeHtml(record.model_name || record.model_id)}</strong>
+      <span>${escapeHtml(record.capability || "")} · ${new Date((record.created_at || 0) * 1000).toLocaleString()}</span>
+      <small>${escapeHtml(record.prompt || "")}</small>
+    `;
+    button.addEventListener("click", () => renderRecordDetail(record));
+    list.appendChild(button);
+  }
+}
+
+function renderRecordDetail(record) {
+  const detail = $("recordDetail");
+  detail.className = "record-detail";
+  detail.innerHTML = `
+    <button id="addToCompare" class="ghost small">加入对比</button>
+    <dl>
+      <dt>模型</dt><dd>${escapeHtml(record.model_name || record.model_id)}</dd>
+      <dt>能力</dt><dd>${escapeHtml(record.capability || "")}</dd>
+      <dt>Prompt</dt><dd>${escapeHtml(record.prompt || "")}</dd>
+      <dt>输入图片</dt><dd>${escapeHtml((record.inputs || []).join(", ") || "-")}</dd>
+    </dl>
+    <h4>参数</h4>
+    <pre>${escapeHtml(JSON.stringify(record.params || {}, null, 2))}</pre>
+    <h4>结果</h4>
+    <div class="record-media"></div>
+    <h4>完整记录</h4>
+    <pre>${escapeHtml(JSON.stringify(record, null, 2))}</pre>
+  `;
+  $("addToCompare").addEventListener("click", () => {
+    if (!state.compareRecords.find((item) => item.id === record.id)) {
+      state.compareRecords.push(record);
+      renderCompare();
+    }
+  });
+  const media = detail.querySelector(".record-media");
+  for (const file of record.result?.media || []) {
+    const name = file.split("/").pop();
+    const element = name.endsWith(".mp4") ? document.createElement("video") : document.createElement("img");
+    element.src = `/media/outputs/${encodeURIComponent(name)}`;
+    if (element.tagName === "VIDEO") element.controls = true;
+    media.appendChild(element);
+  }
+  for (const file of record.result?.files || []) {
+    const name = file.split("/").pop();
+    const link = document.createElement("a");
+    link.href = `/media/outputs/${encodeURIComponent(name)}`;
+    link.textContent = name;
+    link.target = "_blank";
+    media.appendChild(link);
+    media.appendChild(document.createElement("br"));
+  }
+}
+
+function renderCompare() {
+  const grid = $("compareGrid");
+  grid.innerHTML = "";
+  for (const record of state.compareRecords) {
+    const card = document.createElement("article");
+    card.className = "compare-card";
+    card.innerHTML = `
+      <strong>${escapeHtml(record.model_name || record.model_id)}</strong>
+      <small>${escapeHtml(record.prompt || "")}</small>
+      <div class="compare-media"></div>
+      <pre>${escapeHtml(JSON.stringify(record.params || {}, null, 2))}</pre>
+    `;
+    const media = card.querySelector(".compare-media");
+    for (const file of record.result?.media || []) {
+      const name = file.split("/").pop();
+      const element = name.endsWith(".mp4") ? document.createElement("video") : document.createElement("img");
+      element.src = `/media/outputs/${encodeURIComponent(name)}`;
+      if (element.tagName === "VIDEO") element.controls = true;
+      media.appendChild(element);
+    }
     grid.appendChild(card);
   }
 }

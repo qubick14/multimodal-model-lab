@@ -23,15 +23,19 @@ python3 web_ui.py --port 7861
 http://127.0.0.1:7861
 ```
 
-第一版 Web UI 包含：
+Web UI 包含：
 
 - 生成工作台：选择文生文、文生图、图生图、文生视频、图生视频、多图生视频模型
 - 参数面板：根据 `ui_models.json` 里的 schema 自动生成输入框、下拉框和数字控件
 - 图片输入：可选择 `input/` 目录图片，也可在页面上传图片到 `input/`
+- 批量生成：同一组 prompt、输入图和参数可以一次提交多次，便于横向对比
+- 参数预设：保存常用 prompt、输入图、URL 和参数组合
+- 工作流模板：保存多步骤模型链路，例如图生图后继续图生视频；默认 adapter 为 `openai-compatible`
 - 结果预览：文本、图片、视频会直接显示在页面里
 - 视频进度：显示 task id、status、progress、等待时间和临时网络错误重试
-- 模型管理：在页面中编辑 `ui_models.json`，后续新增模型时复制并修改一个模型对象即可
-- 历史记录：浏览 `outputs/` 目录里的 JSON、图片、视频文件
+- 模型管理：可视化管理厂商、API Base URL、API Key、模型分类、参数 schema，并支持一键验证
+- 历史记录：查看可复现的生成记录、参数详情、结果预览，并把多条记录加入对比栏
+- 资源管理：在页面删除 `input/` 或 `outputs/` 中不需要的文件
 
 模型管理采用 schema 驱动。新增模型时，核心字段是：
 
@@ -62,6 +66,15 @@ http://127.0.0.1:7861
 
 - `payload`：写入请求体顶层参数
 - `extra_body`：写入 `payload.extra_body`
+
+Web UI 会在本地生成下面几个运行时文件，这些文件默认不会提交到 GitHub：
+
+- `jobs.json`：任务状态持久化
+- `generation_records.json`：生成历史记录
+- `presets.json`：参数预设
+- `workflows.json`：工作流模板
+
+停止 Web 服务时，在启动服务的终端按 `Ctrl+C` 即可。
 
 ## 1. 配置
 

@@ -49,6 +49,11 @@
                 <textarea id="promptInput" rows="7" placeholder="描述你想要生成或修改的内容"></textarea>
               </label>
 
+              <label class="field">
+                <span>批量次数</span>
+                <input id="batchCountInput" type="number" min="1" max="20" step="1" value="1" />
+              </label>
+
               <section class="input-block">
                 <div class="block-title">
                   <span>输入图片</span>
@@ -71,6 +76,38 @@
                   <small>由模型 schema 自动生成</small>
                 </div>
                 <div id="paramFields" class="param-grid"></div>
+              </section>
+
+              <section class="input-block">
+                <div class="block-title">
+                  <span>参数预设</span>
+                  <small>保存常用 prompt 和参数</small>
+                </div>
+                <div class="preset-row">
+                  <select id="presetSelect"></select>
+                  <button id="applyPreset" class="ghost small">套用</button>
+                  <button id="savePreset" class="ghost small">保存当前</button>
+                  <button id="deletePreset" class="ghost small danger-text">删除</button>
+                </div>
+                <input id="presetNameInput" type="text" placeholder="预设名称，例如：快速图生视频" />
+              </section>
+
+              <section class="input-block">
+                <div class="block-title">
+                  <span>工作流模板</span>
+                  <small>用于多步骤模型链路</small>
+                </div>
+                <div class="workflow-row">
+                  <select id="workflowSelect"></select>
+                  <button id="applyWorkflow" class="ghost small">套用首步</button>
+                  <button id="runWorkflow" class="primary small">运行流程</button>
+                </div>
+                <div class="workflow-row">
+                  <input id="workflowNameInput" type="text" placeholder="流程名称，例如：图像增强到视频" />
+                  <button id="saveWorkflow" class="ghost small">保存当前为流程</button>
+                  <button id="deleteWorkflow" class="ghost small danger-text">删除</button>
+                </div>
+                <textarea id="workflowEditor" class="workflow-editor" rows="7" spellcheck="false" placeholder="工作流 JSON"></textarea>
               </section>
 
               <button id="runButton" class="primary">开始生成</button>
@@ -193,10 +230,28 @@
           <header class="page-head">
             <div>
               <h2>历史记录</h2>
-              <p>查看 outputs/ 目录里的图片、视频和原始响应。</p>
+              <p>查看可复现的生成记录、任务状态和 outputs/ 文件。</p>
             </div>
             <button id="refreshHistory" class="ghost">刷新历史</button>
           </header>
+          <div class="history-layout">
+            <section class="panel manage-panel">
+              <h3>生成记录</h3>
+              <div id="recordList" class="record-list"></div>
+            </section>
+            <section class="panel manage-panel">
+              <h3>记录详情</h3>
+              <div id="recordDetail" class="record-detail empty">选择一条生成记录查看参数和结果</div>
+            </section>
+            <section class="panel manage-panel">
+              <div class="section-title">
+                <h3>对比栏</h3>
+                <button id="clearCompare" class="ghost small">清空</button>
+              </div>
+              <div id="compareGrid" class="compare-grid"></div>
+            </section>
+          </div>
+          <h3 class="subheading">输出文件</h3>
           <div id="historyGrid" class="history-grid"></div>
         </section>
       </section>
