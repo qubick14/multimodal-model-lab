@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Multimodal Model Lab</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <aside class="sidebar">
+        <div class="brand">
+          <span class="mark">ML</span>
+          <div>
+            <h1>Model Lab</h1>
+            <p>OpenAI-compatible multimodal testing</p>
+          </div>
+        </div>
+        <nav class="tabs" aria-label="Views">
+          <button class="tab active" data-view="studio">工作台</button>
+          <button class="tab" data-view="models">模型管理</button>
+          <button class="tab" data-view="history">历史记录</button>
+        </nav>
+        <section class="status-panel">
+          <span class="dot" id="apiDot"></span>
+          <span id="apiStatus">Loading configuration</span>
+        </section>
+      </aside>
+
+      <section class="content">
+        <section id="studioView" class="view active">
+          <header class="page-head">
+            <div>
+              <h2>生成工作台</h2>
+              <p>选择模型能力，调整参数，预览图片与视频任务进度。</p>
+            </div>
+            <button id="refreshFiles" class="ghost">刷新文件</button>
+          </header>
+
+          <div class="workspace">
+            <section class="panel controls">
+              <label class="field">
+                <span>模型</span>
+                <select id="modelSelect"></select>
+              </label>
+
+              <label class="field">
+                <span>Prompt</span>
+                <textarea id="promptInput" rows="7" placeholder="描述你想要生成或修改的内容"></textarea>
+              </label>
+
+              <section class="input-block">
+                <div class="block-title">
+                  <span>输入图片</span>
+                  <small>支持从 input/ 目录选择多张图</small>
+                </div>
+                <div id="inputImages" class="image-grid"></div>
+                <label class="upload">
+                  <input id="uploadInput" type="file" accept="image/*" multiple />
+                  上传到 input/
+                </label>
+                <label class="field">
+                  <span>公网图片 URL</span>
+                  <input id="imageUrlInput" type="text" placeholder="多个 URL 用逗号分隔" />
+                </label>
+              </section>
+
+              <section class="input-block">
+                <div class="block-title">
+                  <span>模型参数</span>
+                  <small>由模型 schema 自动生成</small>
+                </div>
+                <div id="paramFields" class="param-grid"></div>
+              </section>
+
+              <button id="runButton" class="primary">开始生成</button>
+            </section>
+
+            <section class="panel preview">
+              <div class="preview-head">
+                <div>
+                  <h3>结果预览</h3>
+                  <p id="jobSummary">等待任务</p>
+                </div>
+                <span id="capabilityBadge" class="badge">-</span>
+              </div>
+              <div id="progressWrap" class="progress-wrap hidden">
+                <div class="progress-line">
+                  <span id="progressText">queued</span>
+                  <span id="waitedText">0s</span>
+                </div>
+                <div class="progress-track">
+                  <div id="progressBar" class="progress-bar"></div>
+                </div>
+                <div class="pulse-row">
+                  <span></span><span></span><span></span>
+                </div>
+              </div>
+              <div id="resultArea" class="result-area empty">生成结果会显示在这里</div>
+              <details class="raw-box">
+                <summary>任务 JSON</summary>
+                <pre id="rawJob">{}</pre>
+              </details>
+            </section>
+          </div>
+        </section>
+
+        <section id="modelsView" class="view">
+          <header class="page-head">
+            <div>
+              <h2>模型管理</h2>
+              <p>管理厂商连接、模型分类、模型参数和一键验证。</p>
+            </div>
+            <button id="verifyApi" class="ghost">一键验证 API</button>
+          </header>
+          <div class="manage-grid">
+            <section class="panel manage-panel">
+              <h3>厂商与 API</h3>
+              <div class="param-grid">
+                <label class="field">
+                  <span>模型厂商</span>
+                  <input id="providerInput" type="text" placeholder="Agnes" />
+                </label>
+                <label class="field">
+                  <span>API Base URL</span>
+                  <input id="baseUrlInput" type="text" placeholder="https://apihub.agnes-ai.com/v1" />
+                </label>
+                <label class="field">
+                  <span>API Key</span>
+                  <input id="apiKeyInput" type="password" placeholder="留空则保留已保存的 Key" />
+                </label>
+                <label class="field">
+                  <span>Timeout 秒</span>
+                  <input id="timeoutInput" type="number" min="1" step="1" />
+                </label>
+              </div>
+              <div class="action-row">
+                <button id="saveSettings" class="primary small">保存 API 设置</button>
+                <span id="settingsHint" class="hint"></span>
+              </div>
+              <pre id="verifyResult" class="verify-box">未验证</pre>
+            </section>
+
+            <section class="panel manage-panel">
+              <div class="section-title">
+                <h3>模型分类</h3>
+                <button id="addModel" class="ghost small">新增模型</button>
+              </div>
+              <div id="categoryFilters" class="chip-row"></div>
+              <div id="modelCards" class="model-cards"></div>
+            </section>
+
+            <section class="panel manage-panel model-editor-panel">
+              <div class="section-title">
+                <h3>模型配置</h3>
+                <div class="action-row compact">
+                  <button id="verifyModel" class="ghost small">验证当前模型</button>
+                  <button id="deleteModel" class="ghost small danger-text">删除</button>
+                  <button id="saveModelForm" class="primary small">保存模型</button>
+                </div>
+              </div>
+              <div class="model-form">
+                <label class="field"><span>ID</span><input id="modelIdInput" type="text" /></label>
+                <label class="field"><span>名称</span><input id="modelNameInput" type="text" /></label>
+                <label class="field"><span>厂商</span><input id="modelProviderInput" type="text" /></label>
+                <label class="field"><span>分类</span><input id="modelCategoryInput" type="text" placeholder="Text / Image / Video" /></label>
+                <label class="field"><span>能力</span><select id="modelCapabilityInput">
+                  <option value="text">text</option>
+                  <option value="image">image</option>
+                  <option value="image_edit">image_edit</option>
+                  <option value="video">video</option>
+                </select></label>
+                <label class="field"><span>Endpoint</span><input id="modelEndpointInput" type="text" /></label>
+                <label class="field"><span>模型名</span><input id="modelNameApiInput" type="text" /></label>
+                <label class="field full"><span>描述</span><textarea id="modelDescriptionInput" rows="2"></textarea></label>
+                <label class="field full"><span>默认 Payload JSON</span><textarea id="modelPayloadInput" rows="5" spellcheck="false"></textarea></label>
+              </div>
+              <div class="section-title parameter-title">
+                <h4>参数 Schema</h4>
+                <button id="addParameter" class="ghost small">添加参数</button>
+              </div>
+              <div id="parameterEditor" class="parameter-editor"></div>
+              <details class="advanced-json">
+                <summary>高级：完整 JSON</summary>
+                <textarea id="modelsEditor" class="json-editor" spellcheck="false"></textarea>
+                <button id="saveModels" class="primary small">保存完整 JSON</button>
+              </details>
+            </section>
+          </div>
+        </section>
+
+        <section id="historyView" class="view">
+          <header class="page-head">
+            <div>
+              <h2>历史记录</h2>
+              <p>查看 outputs/ 目录里的图片、视频和原始响应。</p>
+            </div>
+            <button id="refreshHistory" class="ghost">刷新历史</button>
+          </header>
+          <div id="historyGrid" class="history-grid"></div>
+        </section>
+      </section>
+    </main>
+    <script src="/app.js"></script>
+  </body>
+</html>

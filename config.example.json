@@ -1,0 +1,45 @@
+{
+  "base_url": "https://your-api.example.com/v1",
+  "api_key": "${OPENAI_API_KEY}",
+  "timeout_seconds": 120,
+  "tasks": {
+    "text_to_text": {
+      "endpoint": "/chat/completions",
+      "model": "your-text-model",
+      "payload": {
+        "temperature": 0.7
+      }
+    },
+    "text_to_image": {
+      "endpoint": "/images/generations",
+      "model": "your-image-model",
+      "payload": {
+        "size": "1024x1024",
+        "n": 1
+      }
+    },
+    "text_to_video": {
+      "endpoint": "/videos",
+      "model": "agnes-video-v2.0",
+      "payload": {
+        "num_frames": 121,
+        "frame_rate": 24
+      },
+      "status_endpoint": "/videos/{id}",
+      "poll_interval_seconds": 5,
+      "max_wait_seconds": 1800,
+      "max_poll_errors": 5
+    },
+    "image_to_image": {
+      "endpoint": "/images/generations",
+      "model": "agnes-image-2.1-flash",
+      "input_mode": "json_url",
+      "payload": {
+        "size": "1024x768",
+        "extra_body": {
+          "response_format": "url"
+        }
+      }
+    }
+  }
+}

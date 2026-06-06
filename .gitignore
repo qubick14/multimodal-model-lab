@@ -1,0 +1,16 @@
+.DS_Store
+__pycache__/
+*.py[cod]
+
+# Local secrets and machine-specific config
+.env
+config.json
+
+# User inputs and generated outputs
+input/*
+!input/.gitkeep
+outputs/*
+!outputs/.gitkeep
+
+# Scratch space
+work/
